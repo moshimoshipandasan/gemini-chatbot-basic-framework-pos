@@ -42,8 +42,68 @@ function processMessage(userMessage) {
 function callGeminiAPI(apiKey, systemPrompt, userMessage) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`;
 
-    // Function calling定義
-    const tools = [{
+    function toPlainValue(value) {
+        if (value === null || value === undefined) {
+            return value;
+        }
+        if (Array.isArray(value)) {
+            return value.map(toPlainValue);
+        }
+        if (typeof value === 'object') {
+            if (Object.prototype.hasOwnProperty.call(value, 'structValue')) {
+                const fields = value.structValue.fields || {};
+                const result = {};
+                Object.keys(fields).forEach((key) => {
+                    result[key] = toPlainValue(fields[key]);
+                });
+                return result;
+            }
+            if (Object.prototype.hasOwnProperty.call(value, 'listValue')) {
+                const list = value.listValue.values || [];
+                return list.map(toPlainValue);
+            }
+            if (Object.prototype.hasOwnProperty.call(value, 'stringValue')) {
+                return value.stringValue;
+            }
+            if (Object.prototype.hasOwnProperty.call(value, 'numberValue')) {
+                return value.numberValue;
+            }
+            if (Object.prototype.hasOwnProperty.call(value, 'boolValue')) {
+                return value.boolValue;
+            }
+            if (Object.prototype.hasOwnProperty.call(value, 'nullValue')) {
+                return null;
+            }
+            const plain = {};
+            Object.keys(value).forEach((key) => {
+                plain[key] = toPlainValue(value[key]);
+            });
+            return plain;
+        }
+        if (typeof value === 'string') {
+            const trimmed = value.trim();
+            if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+                try {
+                    return toPlainValue(JSON.parse(trimmed));
+                } catch (error) {
+                    console.warn('Function args JSON parse failed:', error);
+                }
+            }
+        }
+        return value;
+    }
+
+    function sanitizeProducts(rawProducts) {
+        const products = Array.isArray(rawProducts) ? rawProducts : [];
+        return products.map((product) => {
+            const name = product && product.name ? String(product.name).trim() : '';
+            const quantityValue = product && product.quantity !== undefined ? Number(product.quantity) : 1;
+            const quantity = (Number.isFinite(quantityValue) && quantityValue > 0) ? Math.floor(quantityValue) : 1;
+            return { name, quantity };
+        }).filter((product) => product.name);
+    }
+
+    const toolDefinitions = [{
         functionDeclarations: [{
             name: "record_transaction",
             description: "ユーザーが商品の購入を希望している場合、会話から商品名と個数を抽出して取引履歴に記録します。商品名と個数が明確に含まれている場合のみ呼び出してください。",
@@ -52,7 +112,7 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
                 properties: {
                     products: {
                         type: "ARRAY",
-                        description: "購入する商品のリスト",
+                        description: "購入希望の商品一覧",
                         items: {
                             type: "OBJECT",
                             properties: {
@@ -62,7 +122,7 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
                                 },
                                 quantity: {
                                     type: "INTEGER",
-                                    description: "個数（指定がない場合は1）"
+                                    description: "数量（省略時は1）"
                                 }
                             },
                             required: ["name", "quantity"]
@@ -74,22 +134,31 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
         }]
     }];
 
-    // 初回API呼び出し
+    const initialContents = [{
+        role: "user",
+        parts: [{
+            text: userMessage
+        }]
+    }];
+
     const initialPayload = {
-        contents: [{
-            role: "user",
-            parts: [{
-                text: `${systemPrompt}\n\nユーザー: ${userMessage}`
-            }]
-        }],
-        tools: tools,
+        contents: initialContents,
+        tools: toolDefinitions,
         generationConfig: {
             temperature: 0.7,
             maxOutputTokens: 1024,
         }
     };
 
-    // デバッグ: リクエストペイロード
+    if (systemPrompt) {
+        initialPayload.systemInstruction = {
+            role: "system",
+            parts: [{
+                text: systemPrompt
+            }]
+        };
+    }
+
     console.log('=== 初回API呼び出し ===');
     console.log('URL:', url);
     console.log('Payload:', JSON.stringify(initialPayload, null, 2));
@@ -101,7 +170,6 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
         muteHttpExceptions: true
     });
 
-    // デバッグ: レスポンスステータス
     console.log('Response Code:', initialResponse.getResponseCode());
     console.log('Response Headers:', JSON.stringify(initialResponse.getHeaders(), null, 2));
 
@@ -116,93 +184,115 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
         throw new Error(initialResult.error.message);
     }
 
-    const firstPart = initialResult.candidates[0].content.parts[0];
+    const candidate = initialResult.candidates && initialResult.candidates[0];
+    const parts = candidate && candidate.content && candidate.content.parts ? candidate.content.parts : [];
+    const functionCallPart = parts.find((part) => part.functionCall);
+    const textResponse = parts
+        .map((part) => part.text)
+        .filter(Boolean)
+        .join('\n');
 
-    // Function callが含まれているかチェック
-    if (firstPart.functionCall) {
-        console.log('=== Function Call検出 ===');
-        console.log('Function Call:', JSON.stringify(firstPart.functionCall, null, 2));
-
-        // Function実行
-        const functionCall = firstPart.functionCall;
-        const functionResult = recordTransaction(functionCall.args.products);
-        console.log('Function Result:', JSON.stringify(functionResult, null, 2));
-
-        // Function結果を含めて再度API呼び出し
-        const secondPayload = {
-            contents: [
-                {
-                    role: "user",
-                    parts: [{
-                        text: `${systemPrompt}\n\nユーザー: ${userMessage}`
-                    }]
-                },
-                {
-                    role: "model",
-                    parts: [{
-                        functionCall: functionCall
-                    }]
-                },
-                {
-                    role: "function",
-                    parts: [{
-                        functionResponse: {
-                            name: "record_transaction",
-                            response: {
-                                name: "record_transaction",
-                                content: functionResult
-                            }
-                        }
-                    }]
-                }
-            ],
-            tools: tools,
-            generationConfig: {
-                temperature: 0.7,
-                maxOutputTokens: 1024,
-            }
-        };
-
-        console.log('=== 2回目API呼び出し ===');
-        console.log('Second Payload:', JSON.stringify(secondPayload, null, 2));
-
-        const secondResponse = UrlFetchApp.fetch(url, {
-            method: 'post',
-            contentType: 'application/json',
-            payload: JSON.stringify(secondPayload),
-            muteHttpExceptions: true
-        });
-
-        console.log('Second Response Code:', secondResponse.getResponseCode());
-        console.log('Second Response Headers:', JSON.stringify(secondResponse.getHeaders(), null, 2));
-
-        const secondResponseText = secondResponse.getContentText();
-        console.log('Second Response Body:', secondResponseText);
-
-        const secondResult = JSON.parse(secondResponseText);
-        console.log('Second Parsed Result:', JSON.stringify(secondResult, null, 2));
-
-        if (secondResult.error) {
-            console.error('Second API Error:', secondResult.error);
-            // 2回目のAPI呼び出しが失敗した場合は、汎用的な成功メッセージを返す
-            if (functionResult.success) {
-                return `承知しました。${functionResult.recordedCount}件の商品を記録しました。`;
-            } else {
-                return `申し訳ございません。記録中にエラーが発生しました: ${functionResult.error}`;
-            }
-        }
-
-        const finalText = secondResult.candidates[0].content.parts[0].text;
-        console.log('Final Response Text:', finalText);
-        return finalText;
-    } else {
-        // Function callがない場合は通常のテキストレスポンス
-        console.log('=== 通常のテキストレスポンス ===');
-        console.log('Text Response:', firstPart.text);
-        return firstPart.text;
+    if (!functionCallPart) {
+        console.log('=== 通常テキストレスポンス ===');
+        console.log('Text Response:', textResponse);
+        return textResponse || '回答を生成できませんでした。';
     }
-}
 
+    console.log('=== Function Call検出 ===');
+    console.log('Function Call:', JSON.stringify(functionCallPart.functionCall, null, 2));
+
+    const functionCall = functionCallPart.functionCall;
+    const normalizedArgs = toPlainValue(functionCall.args);
+    const sanitizedProducts = sanitizeProducts(normalizedArgs ? normalizedArgs.products : []);
+    console.log('Normalized Args:', JSON.stringify(normalizedArgs, null, 2));
+    console.log('Sanitized Products:', JSON.stringify(sanitizedProducts, null, 2));
+
+    const functionResult = recordTransaction(sanitizedProducts);
+    console.log('Function Result:', JSON.stringify(functionResult, null, 2));
+
+    const followUpContents = [
+        {
+            role: "user",
+            parts: [{
+                text: userMessage
+            }]
+        },
+        {
+            role: "model",
+            parts: [{
+                functionCall: functionCall
+            }]
+        },
+        {
+            role: "function",
+            parts: [{
+                functionResponse: {
+                    name: functionCall.name,
+                    response: {
+                        name: functionCall.name,
+                        content: [{
+                            json: functionResult
+                        }]
+                    }
+                }
+            }]
+        }
+    ];
+
+    const secondPayload = {
+        contents: followUpContents,
+        tools: toolDefinitions,
+        generationConfig: initialPayload.generationConfig
+    };
+
+    if (systemPrompt) {
+        secondPayload.systemInstruction = initialPayload.systemInstruction;
+    }
+
+    console.log('=== 2回目API呼び出し ===');
+    console.log('Second Payload:', JSON.stringify(secondPayload, null, 2));
+
+    const secondResponse = UrlFetchApp.fetch(url, {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify(secondPayload),
+        muteHttpExceptions: true
+    });
+
+    console.log('Second Response Code:', secondResponse.getResponseCode());
+    console.log('Second Response Headers:', JSON.stringify(secondResponse.getHeaders(), null, 2));
+
+    const secondResponseText = secondResponse.getContentText();
+    console.log('Second Response Body:', secondResponseText);
+
+    const secondResult = JSON.parse(secondResponseText);
+    console.log('Second Parsed Result:', JSON.stringify(secondResult, null, 2));
+
+    if (secondResult.error) {
+        console.error('Second API Error:', secondResult.error);
+        if (functionResult.success) {
+            return `記録しました。${functionResult.recordedCount}件の取引を登録しました。`;
+        }
+        return `取引は記録されませんでした: ${functionResult.error}`;
+    }
+
+    const finalCandidate = secondResult.candidates && secondResult.candidates[0];
+    const finalText = finalCandidate && finalCandidate.content && finalCandidate.content.parts
+        ? finalCandidate.content.parts.map((part) => part.text).filter(Boolean).join('\n')
+        : '';
+
+    console.log('Final Response Text:', finalText);
+
+    if (finalText) {
+        return finalText;
+    }
+
+    if (functionResult.success) {
+        return `記録しました。${functionResult.recordedCount}件の取引を登録しました。`;
+    }
+
+    return '処理は完了しましたが応答を生成できませんでした。ログをご確認ください。';
+}
 // システムプロンプト取得
 function getSystemPrompt() {
     try {
@@ -305,3 +395,4 @@ function recordTransaction(products) {
         return { success: false, error: error.message };
     }
 }
+
