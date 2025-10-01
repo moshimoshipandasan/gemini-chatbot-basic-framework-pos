@@ -103,6 +103,110 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
         }).filter((product) => product.name);
     }
 
+    function resolveRawProducts(normalizedArgs) {
+        if (!normalizedArgs) {
+            return [];
+        }
+
+        if (Array.isArray(normalizedArgs)) {
+            return normalizedArgs;
+        }
+
+        if (Array.isArray(normalizedArgs.products)) {
+            return normalizedArgs.products;
+        }
+
+        if (normalizedArgs.products && typeof normalizedArgs.products === 'object') {
+            const productValues = Object.values(normalizedArgs.products).filter((value) => value && typeof value === 'object');
+            if (productValues.length) {
+                return productValues;
+            }
+        }
+
+        if (Array.isArray(normalizedArgs.items)) {
+            return normalizedArgs.items;
+        }
+
+        if (normalizedArgs.items && typeof normalizedArgs.items === 'object') {
+            const itemValues = Object.values(normalizedArgs.items).filter((value) => value && typeof value === 'object');
+            if (itemValues.length) {
+                return itemValues;
+            }
+        }
+
+        if (normalizedArgs.product) {
+            return [normalizedArgs.product];
+        }
+
+        if (typeof normalizedArgs === 'object') {
+            const objectValues = Object.values(normalizedArgs).filter((value) => value && typeof value === 'object');
+            const looksLikeProductList = objectValues.length > 0 && objectValues.every((value) => value && typeof value === 'object' && (value.name || value.quantity));
+            if (looksLikeProductList) {
+                return objectValues;
+            }
+        }
+
+        return [];
+    }
+
+    function extractProductsFromText(text) {
+        if (!text) {
+            return [];
+        }
+
+        const normalized = text
+            .replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xFF10 + 0x30))
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!normalized) {
+            return [];
+        }
+
+        const segments = normalized
+            .split(/(?:[,\u3001\uFF0C\u3002]|と|そして|及び)/)
+            .map((segment) => segment.trim())
+            .filter(Boolean);
+        const products = [];
+
+        const cleanup = (value) => value
+            .replace(/(\u3092\u304f\u3060\u3055\u3044|\u3092\u304a\u9858\u3044\u3057\u307e\u3059|\u304a\u9858\u3044\u3057\u307e\u3059|\u304f\u3060\u3055\u3044|\u6b32\u3057\u3044|\u8cb7\u3044\u305f\u3044|\u8cfc\u5165\u3057\u305f\u3044|\u304f\u3060\u3055\u3044\u306d|\u3067\u3059|\u307e\u3059)$/g, '')
+            .replace(/(\u3092|\u306f|\u304c|\u3063\u3066|\u3067|\u306e)$/g, '')
+            .trim();
+
+        segments.forEach((segment) => {
+            if (!segment) {
+                return;
+            }
+
+            const quantityMatch = segment.match(/(\d+)(?:\s*(?:\u672c|\u500b|\u70b9|\u3064|\u679a|\u53f0|kg|g|\u888b|\u7bb1|\u676f|\u76bf|\u30bb\u30c3\u30c8|\u672c\u5206)?)/);
+            if (quantityMatch) {
+                const quantity = parseInt(quantityMatch[1], 10) || 1;
+                const nameCandidate = cleanup(segment.replace(quantityMatch[0], ''));
+                if (nameCandidate) {
+                    products.push({
+                        name: nameCandidate,
+                        quantity: quantity > 0 ? quantity : 1,
+                    });
+                    return;
+                }
+            }
+
+            const nameCandidate = cleanup(segment);
+            if (nameCandidate) {
+                products.push({ name: nameCandidate, quantity: 1 });
+            }
+        });
+
+        if (products.length === 0) {
+            const fallbackName = cleanup(normalized);
+            if (fallbackName) {
+                products.push({ name: fallbackName, quantity: 1 });
+            }
+        }
+
+        return products;
+    }
+
     const toolDefinitions = [{
         functionDeclarations: [{
             name: "record_transaction",
@@ -137,7 +241,9 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
     const initialContents = [{
         role: "user",
         parts: [{
-            text: userMessage
+            text: systemPrompt
+                ? `${systemPrompt}\n\nユーザー: ${userMessage}`
+                : userMessage
         }]
     }];
 
@@ -195,6 +301,21 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
     if (!functionCallPart) {
         console.log('=== 通常テキストレスポンス ===');
         console.log('Text Response:', textResponse);
+
+        const fallbackProducts = extractProductsFromText(userMessage);
+        console.log('Fallback Products (no function call):', JSON.stringify(fallbackProducts, null, 2));
+
+        if (fallbackProducts.length > 0) {
+            const fallbackResult = recordTransaction(fallbackProducts);
+            console.log('Fallback Function Result:', JSON.stringify(fallbackResult, null, 2));
+
+            if (fallbackResult.success) {
+                return textResponse || `記録しました。${fallbackResult.recordedCount}件の取引を登録しました。`;
+            }
+
+            return `記録処理中にエラーが発生しました: ${fallbackResult.error}`;
+        }
+
         return textResponse || '回答を生成できませんでした。';
     }
 
@@ -203,9 +324,21 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
 
     const functionCall = functionCallPart.functionCall;
     const normalizedArgs = toPlainValue(functionCall.args);
-    const sanitizedProducts = sanitizeProducts(normalizedArgs ? normalizedArgs.products : []);
+    const rawProducts = resolveRawProducts(normalizedArgs);
+    let sanitizedProducts = sanitizeProducts(rawProducts);
     console.log('Normalized Args:', JSON.stringify(normalizedArgs, null, 2));
+    console.log('Raw Products:', JSON.stringify(rawProducts, null, 2));
     console.log('Sanitized Products:', JSON.stringify(sanitizedProducts, null, 2));
+
+    if (sanitizedProducts.length === 0) {
+        console.warn('Function call args did not contain valid products. Falling back to text parsing.');
+        sanitizedProducts = extractProductsFromText(userMessage);
+        console.log('Fallback Products:', JSON.stringify(sanitizedProducts, null, 2));
+    }
+
+    if (!sanitizedProducts || sanitizedProducts.length === 0) {
+        return '商品情報を読み取れませんでした。商品名と数量を教えてください。';
+    }
 
     const functionResult = recordTransaction(sanitizedProducts);
     console.log('Function Result:', JSON.stringify(functionResult, null, 2));
@@ -358,6 +491,7 @@ function getOrCreateTransactionSheet() {
 // 取引記録
 function recordTransaction(products) {
     try {
+        console.log('recordTransaction input:', JSON.stringify(products, null, 2));
         // 商品データ検証
         if (!products || !Array.isArray(products) || products.length === 0) {
             return { success: false, error: '商品データが不正です' };
@@ -395,4 +529,5 @@ function recordTransaction(products) {
         return { success: false, error: error.message };
     }
 }
+
 
