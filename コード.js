@@ -40,11 +40,11 @@ function processMessage(userMessage) {
 
 // Gemini API呼び出し
 function callGeminiAPI(apiKey, systemPrompt, userMessage) {
-    const url = `https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`;
 
     // Function calling定義
     const tools = [{
-        function_declarations: [{
+        functionDeclarations: [{
             name: "record_transaction",
             description: "ユーザーが商品の購入を希望している場合、会話から商品名と個数を抽出して取引履歴に記録します。商品名と個数が明確に含まれている場合のみ呼び出してください。",
             parameters: {
