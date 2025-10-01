@@ -40,7 +40,7 @@ function processMessage(userMessage) {
 
 // Gemini API呼び出し
 function callGeminiAPI(apiKey, systemPrompt, userMessage) {
-    const url = `https://generativelanguage.googleapis.com/v1/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`;
 
     // Function calling定義
     const tools = [{
