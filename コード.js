@@ -89,6 +89,11 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
         }
     };
 
+    // デバッグ: リクエストペイロード
+    console.log('=== 初回API呼び出し ===');
+    console.log('URL:', url);
+    console.log('Payload:', JSON.stringify(initialPayload, null, 2));
+
     const initialResponse = UrlFetchApp.fetch(url, {
         method: 'post',
         contentType: 'application/json',
@@ -96,9 +101,18 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
         muteHttpExceptions: true
     });
 
-    const initialResult = JSON.parse(initialResponse.getContentText());
+    // デバッグ: レスポンスステータス
+    console.log('Response Code:', initialResponse.getResponseCode());
+    console.log('Response Headers:', JSON.stringify(initialResponse.getHeaders(), null, 2));
+
+    const responseText = initialResponse.getContentText();
+    console.log('Response Body:', responseText);
+
+    const initialResult = JSON.parse(responseText);
+    console.log('Parsed Result:', JSON.stringify(initialResult, null, 2));
 
     if (initialResult.error) {
+        console.error('API Error:', initialResult.error);
         throw new Error(initialResult.error.message);
     }
 
@@ -106,9 +120,13 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
 
     // Function callが含まれているかチェック
     if (firstPart.functionCall) {
+        console.log('=== Function Call検出 ===');
+        console.log('Function Call:', JSON.stringify(firstPart.functionCall, null, 2));
+
         // Function実行
         const functionCall = firstPart.functionCall;
         const functionResult = recordTransaction(functionCall.args.products);
+        console.log('Function Result:', JSON.stringify(functionResult, null, 2));
 
         // Function結果を含めて再度API呼び出し
         const secondPayload = {
@@ -145,6 +163,9 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
             }
         };
 
+        console.log('=== 2回目API呼び出し ===');
+        console.log('Second Payload:', JSON.stringify(secondPayload, null, 2));
+
         const secondResponse = UrlFetchApp.fetch(url, {
             method: 'post',
             contentType: 'application/json',
@@ -152,9 +173,17 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
             muteHttpExceptions: true
         });
 
-        const secondResult = JSON.parse(secondResponse.getContentText());
+        console.log('Second Response Code:', secondResponse.getResponseCode());
+        console.log('Second Response Headers:', JSON.stringify(secondResponse.getHeaders(), null, 2));
+
+        const secondResponseText = secondResponse.getContentText();
+        console.log('Second Response Body:', secondResponseText);
+
+        const secondResult = JSON.parse(secondResponseText);
+        console.log('Second Parsed Result:', JSON.stringify(secondResult, null, 2));
 
         if (secondResult.error) {
+            console.error('Second API Error:', secondResult.error);
             // 2回目のAPI呼び出しが失敗した場合は、汎用的な成功メッセージを返す
             if (functionResult.success) {
                 return `承知しました。${functionResult.recordedCount}件の商品を記録しました。`;
@@ -163,9 +192,13 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
             }
         }
 
-        return secondResult.candidates[0].content.parts[0].text;
+        const finalText = secondResult.candidates[0].content.parts[0].text;
+        console.log('Final Response Text:', finalText);
+        return finalText;
     } else {
         // Function callがない場合は通常のテキストレスポンス
+        console.log('=== 通常のテキストレスポンス ===');
+        console.log('Text Response:', firstPart.text);
         return firstPart.text;
     }
 }
