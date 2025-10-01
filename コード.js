@@ -43,7 +43,7 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
     const url = `https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`;
 
     // Function calling定義
-    const tools = {
+    const tools = [{
         function_declarations: [{
             name: "record_transaction",
             description: "ユーザーが商品の購入を希望している場合、会話から商品名と個数を抽出して取引履歴に記録します。商品名と個数が明確に含まれている場合のみ呼び出してください。",
@@ -72,7 +72,7 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
                 required: ["products"]
             }
         }]
-    };
+    }];
 
     // 初回API呼び出し
     const initialPayload = {
@@ -82,7 +82,7 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
                 text: `${systemPrompt}\n\nユーザー: ${userMessage}`
             }]
         }],
-        tools: [tools],
+        tools: tools,
         generationConfig: {
             temperature: 0.7,
             maxOutputTokens: 1024,
@@ -138,7 +138,7 @@ function callGeminiAPI(apiKey, systemPrompt, userMessage) {
                     }]
                 }
             ],
-            tools: [tools],
+            tools: tools,
             generationConfig: {
                 temperature: 0.7,
                 maxOutputTokens: 1024,
